@@ -7,7 +7,7 @@ A simple web app for verifying that drawing tablets and pens are working, and fo
 ## Scope guard
 This is **NOT** a creative digital painting app. Keep the scope narrow: a canvas, the dropdowns that decide what is drawn, and a live readout of `PointerEvent` properties. Resist adding colors, brushes, undo, layers, etc. If you find yourself reaching for those features, you're probably building a different app.
 
-The test that has held so far: a feature earns its place if it makes something about the **pen or the browser's reporting of it** visible. Pressure driving width qualifies, and so does the Points/s readout. A colour picker would not, and neither would a setting for how strokes are drawn.
+The test that has held so far: a feature earns its place if it makes something about the **pen or the browser's reporting of it** visible. Pressure driving width qualifies, and so does the Received/s readout. A colour picker would not, and neither would a setting for how strokes are drawn.
 
 **Drawing quality is fixed, deliberately.** The app draws from every reported position, fits a curve through them, ramps width between them, and lightly filters the path on its way in. None of that is configurable, because none of it has a setting a visitor would want to change — and because the app's job is to answer "does my tablet work", which a badly drawn stroke gets wrong by making the hardware look at fault.
 
@@ -36,8 +36,8 @@ There are no automated tests. Run each in the relevant **Mode** before pushing c
 - **Pressure to Size**: pen pressure varies stroke width; mouse draws a mid-width stroke (pressure 0.5)
 - Strokes are smooth: width ramps between readings rather than stepping, and a quickly drawn arc has no visible corners. A slowly drawn one is reasonably even, though not perfectly — that residue is quantisation, not a regression
 - A stroke begins exactly where the pen touched down. The filter must not drag the first point toward anywhere else The ink lags the pen by one reading, and the final segment appears when the pen lifts — a stroke must not end short of where the pen was raised
-- **Points/s** shows a number while a real pointer is moving, returns to `---` within about half a second of it stopping, and reads `n/a` in a browser without `getCoalescedEvents()`. A plain dispatched event contributes nothing — an untrusted event's coalesced list is empty by definition — so the figure a real tablet produces needs a real tablet. The calculation itself can be driven by stubbing `getCoalescedEvents` on a dispatched event, which is how the per-pointer behaviour below was checked
-- **Points/s belongs to one pointer.** Moving a mouse while a pen is reporting must not inflate the pen's figure. The window resets when the pointer changes, so alternating devices shows `---` rather than a number that belongs to neither
+- **Received/s** shows a number while a real pointer is moving, returns to `---` within about half a second of it stopping, and reads `n/a` in a browser without `getCoalescedEvents()`. A plain dispatched event contributes nothing — an untrusted event's coalesced list is empty by definition — so the figure a real tablet produces needs a real tablet. The calculation itself can be driven by stubbing `getCoalescedEvents` on a dispatched event, which is how the per-pointer behaviour below was checked
+- **Received/s belongs to one pointer.** Moving a mouse while a pen is reporting must not inflate the pen's figure. The window resets when the pointer changes, so alternating devices shows `---` rather than a number that belongs to neither
 - **Tilt Azimuth to Brush rotation**: leaning the pen in different compass directions rotates the oval accordingly
 - **Tilt Altitude to Brush size**: upright pen produces a small circle; tilting the pen toward flat stretches the oval in the leaning direction
 - **Twist to Brush rotation**: rotating the pen barrel rotates the oval (only relevant on hardware that reports twist)
@@ -46,6 +46,9 @@ There are no automated tests. Run each in the relevant **Mode** before pushing c
 - A tap — press and release without moving — leaves a mark in all four drawing modes
 - A stroke reaches the position the pen was lifted from, not one reading short of it
 - Pressing a pen's barrel button in mid-air draws nothing, and lifting the tip while holding it ends the stroke
+- **Barrel held, then touch.** Holding the barrel button and then touching down draws (a Wacom pen in Chromium reports buttons 2 with pressure and no tip bit). Lifting the tip and touching again with the button still held starts a new stroke
+- **A mouse's right button does not draw.** It reports pressure 0.5, but only a pen's pressure counts as contact
+- **Cancel and lost capture draw nothing new.** The ink already drawn stays, and no segment is drawn to the position the cancellation reports
 - Clearing mid-stroke and then releasing leaves the canvas empty; changing mode mid-stroke does not paint the abandoned one
 - Releasing updates the readouts to the released state; the pointer leaving blanks them
 - Twist rotates the brush the same way the pen turns

@@ -37,7 +37,7 @@ moving under the pointer as values change width.
 | **Twist** | 0° – 359°. Rotation around the pen's long axis (barrel rotation). |
 | **Eraser** | `yes` when the eraser end of the pen is in contact, `no` otherwise. Detected via the eraser bit (32) of `PointerEvent.buttons`. Not all pens have an eraser end, and some drivers report the eraser as a normal tip contact — see [Known quirks](#known-quirks). |
 | **Buttons** | The raw `PointerEvent.buttons` bitmask shown in binary (6 bits). From least significant: tip/primary, barrel/secondary, middle, X1, X2, eraser. Handy for spotting which buttons your driver reports. |
-| **Points/s** | How many positions your pen reports each second — see [If a stroke looks segmented](#if-a-stroke-looks-segmented). |
+| **Received/s** | How many pen positions the page received each second. This is what the browser delivered, not the tablet's own report rate — see [If a stroke looks segmented](#if-a-stroke-looks-segmented). |
 | **About** | Opens a dialog with Code and Docs links. |
 
 If a value stays at `0` or `---` while you draw, your pen or driver isn't reporting that property.
@@ -56,15 +56,19 @@ The rotation modes deliberately use a very elongated oval so that small changes 
 
 ## If a stroke looks segmented
 
-**Look at Points/s first.** It is how many positions your pen reports each second, and it is the
-usual explanation.
+**Look at Received/s first.** It is how many pen positions reached the page each second, and it is
+the usual explanation.
+
+It is not the tablet's report rate. It counts what the browser delivered, and the browser and the
+machine both affect it: the browser can merge or drop positions, and a page or computer that is busy
+delays them. A low number says few positions reached the page, not yet why.
 
 - **Around 125** — normal for a mouse.
 - **130 to 250** — normal for a drawing tablet.
-- **Much lower, or jumping about** — that is worth investigating. A tablet reporting 25 times a
-  second cannot describe a smooth curve however good the software is, and a rate that collapses
-  while you draw usually means something is interfering: a busy machine, a driver problem, or a
-  cable or wireless link that is struggling.
+- **Much lower, or jumping about** — worth investigating. 25 positions a second cannot describe a
+  smooth curve however good the software is. Rule out the browser and the machine first: close
+  other tabs and busy programs, and try another browser. If the number stays low, suspect the
+  tablet's driver, or a cable or wireless link that is struggling.
 - **`n/a`** — this browser cannot report it. Chrome, Edge and Firefox can; Safari only from
   **18.2**.
 
