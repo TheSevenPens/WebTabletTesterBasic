@@ -68,7 +68,7 @@ const MAX_SANE_POINT = 1e6;
 // screen pixels, with the context scaled to match. Without this the bitmap is
 // stretched by the compositor on any HiDPI display — at devicePixelRatio 2 a
 // stroke is rasterised at half the display's resolution and then upscaled,
-// which reads as blocky edges and hides the sub-pixel precision a pen reports.
+// which reads as blocky edges.
 // All drawing code keeps working in CSS pixels, so brush sizes and the pointer
 // event's offsetX/offsetY need no adjustment.
 
@@ -580,15 +580,18 @@ function parameters(a1, a2, b1, b2) {
 
 // ── Report rate ───────────────────────────────────────────────
 
-// How many positions the pen reports each second.
+// How many positions the page received each second.
 //
 // Not the rate move events arrive at, which is the display's. What is counted is the
-// positions inside each event, which is what the app draws from.
+// positions inside each event, which is what the app draws from, divided by the time
+// between handler calls.
 //
-// This is here because it is the first thing to ask when a stroke looks segmented:
-// a tablet reporting 25 times a second cannot draw a smooth curve however good the
-// software is, and one reporting 200 times can. Without it there is no way to tell a
-// slow tablet from a slow application.
+// That is what the browser delivered, not the tablet's report rate: the browser can
+// merge or drop positions, and a busy main thread delays the handler. So a low figure
+// says few positions reached the page; it points at the tablet only once the browser
+// and the machine have been ruled out. It is still the first thing to ask when a stroke
+// looks segmented: 25 positions a second cannot draw a smooth curve however good the
+// software is, and 200 can.
 const RATE_WINDOW_MS = 1000;
 
 // Below this the window is too short to divide by and the answer would be noise.
@@ -608,7 +611,7 @@ function noteRate(e) {
     // A different pointer means a different device reporting at its own speed, and
     // Type shows only the latest one, so the figure would be labelled with a device
     // that did not produce most of it. Measured: one pen sample, a ten-sample mouse
-    // burst and one more pen sample across 200 ms read 50 points/s, where the same
+    // burst and one more pen sample across 200 ms read 50 positions/s, where the same
     // pen traffic on its own reads 9.
     if (ratePointer !== e.pointerId) {
         rateWindow = [];
@@ -701,8 +704,10 @@ function radians(degrees) {
 function updateInfo(e) {
     const toDeg = radians => (radians * 180 / Math.PI).toFixed(1);
     infoEls.type.textContent     = e.pointerType || '---';
-    // Canvas-relative CSS pixels, the same coordinates the drawing uses. A pen
-    // reports fractions of a pixel, so one decimal shows that precision.
+    // Canvas-relative CSS pixels, the same coordinates the drawing uses. One decimal,
+    // because display scaling makes CSS positions fractional. In Chromium on Windows the
+    // fractions come from that scaling, not from the pen: positions arrive rounded to
+    // whole screen pixels. See "The X / Y decimal is not pen precision" in the manual.
     const coord = v => isFinite(v) ? v.toFixed(1) : '---';
     infoEls.x.textContent        = coord(e.offsetX);
     infoEls.y.textContent        = coord(e.offsetY);
@@ -740,9 +745,11 @@ let lastPos = null;
 // be many of them between two samples, or none at all.
 let lastDrawn = null;
 
-// The pressure of the last sample that had any. A release reports zero, and ending a
-// stroke at zero width would undo its final mark rather than finish it.
-let lastPressure = 0;
+// The last sample that was in contact. A stroke finishes here, whatever ended it: the
+// position carried by a release, a cancellation or a lost capture is not a point the
+// pen drew at (a release usually reports pressure 0, and a cancellation can report
+// anywhere), so it is never added to the stroke.
+let lastContact = null;
 
 const fitter = new CurveFitter();
 
@@ -760,14 +767,21 @@ function ownsStroke(e) {
     return activePointerId === null || e.pointerId === activePointerId;
 }
 
-// Whether the pen, mouse or finger is actually touching.
+// Whether the pen, mouse or finger is actually touching, decided for each sample.
 //
 // Not the same question as "did a pointerdown arrive". A pen's barrel button sends one
 // while the tip is still in the air, and holding that button while lifting the tip
 // sends no pointerup -- so a stroke would begin on a button press and continue after
-// the pen had left the tablet. Contact is the tip, or the eraser end.
+// the pen had left the tablet.
+//
+// Contact is the tip bit or the eraser bit, or, for a pen only, pressure above zero.
+// The pressure fallback is needed because a Wacom pen in Chromium, with the barrel
+// button held, touches the surface reporting buttons 2 (barrel) and real pressure but no
+// tip bit. A mouse is excluded from the fallback: it reports 0.5 whenever any button is
+// down, including the right button.
 function isContact(e) {
-    return (e.buttons & (1 | ERASER_BUTTON_BIT)) !== 0;
+    if ((e.buttons & (1 | ERASER_BUTTON_BIT)) !== 0) return true;
+    return e.pointerType === 'pen' && e.pressure > 0;
 }
 
 // Forget everything about the stroke in progress. Called wherever one can end, which is
@@ -781,13 +795,12 @@ function resetStroke() {
     isDrawing = false;
     lastPos = null;
     lastDrawn = null;
+    lastContact = null;
     fitter.reset();
     resetSmoothing();
 }
 
 function sampleFrom(e) {
-    if (e.pressure > 0) lastPressure = e.pressure;
-
     return { x: e.offsetX, y: e.offsetY, pressure: e.pressure };
 }
 
@@ -804,6 +817,7 @@ function drawTo(point) {
 // two positions. Tapping is the first thing anyone does to check a pen works.
 function beginStroke(e, mode) {
     const at = sampleFrom(e);
+    lastContact = at;
 
     if (mode === 'pressure-size') {
         for (const point of fitter.next(smooth(at))) drawTo(point);
@@ -813,17 +827,20 @@ function beginStroke(e, mode) {
     }
 }
 
-// Finish at the position the pen was actually lifted from, then forget the stroke.
+// Finish at the last position the pen was in contact, then forget the stroke.
 //
 // The filter lags by a reading and the fitter holds a segment back, so flushing alone
-// leaves the ink short of where the pen left: pressed at 100, moved to 200, released at
-// 220, the last mark landed at 150. Settling the filter onto the release position and
-// feeding it through fixes both lags at once.
-function endStroke(e) {
-    if (isDrawing && e && modeSelect.value === 'pressure-size' && isFinite(e.offsetX)) {
-        const at = { x: e.offsetX, y: e.offsetY, pressure: lastPressure };
-        settleSmoothing(at);
-        for (const point of fitter.next(at)) drawTo(point);
+// leaves the ink short of where the pen was: pressed at 100, moved to 200, the last mark
+// landed at 150. Settling the filter onto the last contact sample and feeding it through
+// fixes both lags at once.
+//
+// It used to finish at the position of whatever event ended the stroke. For a release
+// that is usually the same place; for a cancellation or a lost capture it can be
+// anywhere, and the ink was drawn out to it. Nothing is drawn to that position now.
+function endStroke() {
+    if (isDrawing && lastContact && modeSelect.value === 'pressure-size') {
+        settleSmoothing(lastContact);
+        for (const point of fitter.next(lastContact)) drawTo(point);
     }
 
     for (const point of fitter.flush()) drawTo(point);
@@ -846,6 +863,14 @@ canvas.addEventListener('pointerdown', (e) => {
     // A barrel button in mid-air also sends a pointerdown. Only contact draws.
     if (!isContact(e)) return;
 
+    startStroke(e, mode);
+});
+
+// Begin a stroke at a sample that is in contact. Called from pointerdown, and from
+// pointermove when contact begins without one: holding the barrel button and then
+// touching down sends no second pointerdown, and neither does touching down again after
+// lifting the tip with the button still held.
+function startStroke(e, mode) {
     resetStroke();
     isDrawing = true;
     activePointerId = e.pointerId;
@@ -862,7 +887,7 @@ canvas.addEventListener('pointerdown', (e) => {
 
     lastPos = sampleFrom(e);
     beginStroke(e, mode);
-});
+}
 
 // Every position the pen reported since the last frame, rather than the single one
 // the event carries.
@@ -898,23 +923,30 @@ canvas.addEventListener('pointermove', (e) => {
     }
     hideCursorIndicator();
 
-    if (!isDrawing) return;
-
-    // Contact can end without a pointerup: lifting the tip while the barrel button is
-    // still held sends a move with the button bit and no contact bit.
-    if (!isContact(e)) {
-        endStroke(e);
-        return;
-    }
-
+    // Contact is decided for each sample in the batch, so a stroke can start, end and
+    // start again within moves. Lifting the tip while the barrel button is held sends
+    // moves with no contact and no pointerup; touching down again sends no pointerdown.
+    //
     // Every mode draws from the same stream of positions, each with the pressure and
     // the angles it was reported with. The oval modes used to take the outermost event
     // alone and span straight to it: a batch bending through (150,200) on its way from
     // (100,100) to (200,100) drew a flat bar 7px tall with the corner discarded --
-    // while Points/s counted every one of those positions as one the stroke was built
+    // while the rate readout counted every one of those positions as one the stroke was built
     // from.
     for (const position of positionsIn(e)) {
+        const touching = isContact(position);
+
+        if (!isDrawing) {
+            if (touching) startStroke(position, mode);
+            continue;
+        }
+        if (!touching) {
+            endStroke();
+            continue;
+        }
+
         const at = sampleFrom(position);
+        lastContact = at;
 
         if (mode === 'pressure-size') {
             // Pressure (0–1) scales the brush size.
@@ -930,7 +962,9 @@ canvas.addEventListener('pointermove', (e) => {
 canvas.addEventListener('pointerup', (e) => {
     if (!ownsStroke(e)) return;
 
-    endStroke(e);
+    // The release position is not added: it usually reports pressure 0, and the pen's
+    // last real contact is where the previous sample was.
+    endStroke();
 
     // After the release, not before: the panel should report a released pen rather than
     // keep showing the pressure and buttons of the last moment it was down.
@@ -940,20 +974,21 @@ canvas.addEventListener('pointerup', (e) => {
 canvas.addEventListener('pointercancel', (e) => {
     if (!ownsStroke(e)) return;
 
-    endStroke(e);
+    // The ink so far stays; nothing is drawn to where the cancellation says the pointer is.
+    endStroke();
     updateInfo(e);
 });
 
 // Capture can be taken away rather than given up -- the element going away, or the
 // browser deciding. However it went, the stroke has no owner any more.
 canvas.addEventListener('lostpointercapture', (e) => {
-    if (isDrawing && e.pointerId === activePointerId) endStroke(e);
+    if (isDrawing && e.pointerId === activePointerId) endStroke();
 });
 
 canvas.addEventListener('pointerleave', (e) => {
     if (!ownsStroke(e)) return;
 
-    endStroke(e);
+    endStroke();
     hideCursorIndicator();
 
     // Nothing is being reported any more, and the last values were about a pointer that
